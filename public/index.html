@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>THSC Calendar</title>
+<meta name="theme-color" content="#14110d">
 <link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/client.js"></script>
 </head>
@@ -30,6 +33,7 @@
     <span id="live" role="status"></span>
     <span class="who"><b id="me-name"></b><span id="me-role"></span></span>
     <nav>
+      <button id="open-reminders">Reminders <span id="unread" hidden></span></button>
       <button id="open-people" hidden>People</button>
       <button id="open-password">Password</button>
       <button id="logout">Sign out</button>
@@ -115,6 +119,18 @@
   <p class="error" role="alert"></p>
   <div id="people-secret" class="notice" role="status" hidden></div>
   <ul id="people"></ul>
+  <div class="actions"><span class="grow"></span><button data-close>Close</button></div>
+</dialog>
+
+<dialog id="reminders-dialog" aria-labelledby="reminders-heading">
+  <h2 id="reminders-heading">Reminders</h2>
+  <p class="muted small">Everyone is reminded 3 days before, 2 days before, and when an event starts.</p>
+  <div id="push-box" class="notice">
+    <p id="push-text"></p>
+    <button id="push-toggle"></button>
+    <p class="error" role="alert"></p>
+  </div>
+  <div id="reminders"></div>
   <div class="actions"><span class="grow"></span><button data-close>Close</button></div>
 </dialog>
 

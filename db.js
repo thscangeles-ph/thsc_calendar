@@ -38,6 +38,24 @@ export function openDb(file) {
       updated_at INTEGER NOT NULL,
       version INTEGER NOT NULL DEFAULT 1
     );
+    -- One row per reminder sent out; the unique key is what stops repeats.
+    CREATE TABLE IF NOT EXISTS reminders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      days INTEGER NOT NULL,
+      due INTEGER NOT NULL,
+      UNIQUE (event_id, days, due)
+    );
+    CREATE TABLE IF NOT EXISTS reminders_seen (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      last_id INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      keys TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS events_dates ON events (start_date, end_date);
   `);
   return db;

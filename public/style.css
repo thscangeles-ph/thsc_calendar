@@ -2,24 +2,23 @@
 
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#ffffff, #10141f);
-  --panel: light-dark(#eef2fc, #181e2e);
-  --ink: light-dark(#131a2e, #e9edf8);
-  --muted: light-dark(#566079, #a3adc6);
-  --line: light-dark(#d5dcec, #2c354b);
-  --brand: #1c3fae;
-  --action: light-dark(#1c3fae, #9db4ff);
-  --on-action: light-dark(#ffffff, #10141f);
-  --today: #ff6a4d;
+  --bg: light-dark(#fffaf4, #14110d);
+  --panel: light-dark(#f1dfce, #221d17);
+  --ink: light-dark(#14110d, #fbf1e6);
+  --muted: light-dark(#66574a, #bfae9d);
+  --line: light-dark(#e2cdb9, #3c332a);
+  --black: #14110d;
+  --yellow: #ffd21f;
+  --action: light-dark(#14110d, #ffd21f);
   --bad: light-dark(#b3261e, #ff9d92);
   --bad-bg: light-dark(#fdecea, #3d1d1c);
 }
-.meeting  { --c: light-dark(#d9e3ff, #263a78); --d: #3f68e8; }
-.duty     { --c: light-dark(#cdeee9, #17473f); --d: #14907f; }
-.leave    { --c: light-dark(#ffe3c2, #5a3a12); --d: #d67a0a; }
-.training { --c: light-dark(#eadcfb, #452e66); --d: #8a4fd0; }
-.holiday  { --c: light-dark(#ffd9d6, #642822); --d: #d93f34; }
-.other    { --c: light-dark(#e2e5ec, #363e50); --d: #6b7690; }
+.meeting  { --c: light-dark(#cfdcff, #263a78); --d: #3f68e8; }
+.duty     { --c: light-dark(#bfe9e1, #17473f); --d: #14907f; }
+.leave    { --c: light-dark(#ffcfa8, #6b3513); --d: #e0661c; }
+.training { --c: light-dark(#e4d2fa, #452e66); --d: #8a4fd0; }
+.holiday  { --c: light-dark(#ffc9d3, #6a1f35); --d: #cf2350; }
+.other    { --c: light-dark(#dcd6d0, #48413a); --d: #7d7268; }
 
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
@@ -37,31 +36,33 @@ button { min-height: 44px; padding: 0 16px; font-weight: 600; cursor: pointer; }
 button:hover { border-color: var(--action); }
 button:disabled { opacity: .55; cursor: default; }
 input, select, textarea { display: block; width: 100%; min-height: 44px; padding: 8px 12px; margin-top: 4px; }
-input[type=checkbox] { width: 20px; min-height: 20px; margin: 0; accent-color: var(--brand); }
-:focus-visible { outline: 3px solid var(--today); outline-offset: 2px; }
-.primary { background: var(--action); border-color: var(--action); color: var(--on-action); }
+input[type=checkbox] { width: 20px; min-height: 20px; margin: 0; accent-color: var(--action); }
+:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
+.primary { background: var(--yellow); border-color: var(--yellow); color: var(--black); }
 .danger { color: var(--bad); }
 label { display: block; font-size: 14px; font-weight: 600; }
 label :is(input, select, textarea) { font-size: 16px; font-weight: 400; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 32px; }
 .error { color: var(--bad); font-size: 15px; }
 .error:empty { display: none; }
-.notice { background: light-dark(#fff1d6, #4a3712); border-radius: 8px; padding: 12px 14px; }
+.notice { background: light-dark(#fff0b3, #453808); border-radius: 8px; padding: 12px 14px; }
 
-#login { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; background: var(--brand); }
+#login { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; background: var(--black); }
 .card { width: min(400px, 100%); display: grid; gap: 16px; padding: 32px; border-radius: 16px; background: var(--bg); }
 .card h1 { font-size: 32px; }
 
 #app { min-height: 100%; display: flex; flex-direction: column; }
-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px max(16px, 2.5vw); background: var(--brand); color: #fff; }
+header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px max(16px, 2.5vw); background: var(--black); color: #fff; }
 .brand { font-size: 18px; }
 #live { display: flex; align-items: center; gap: 7px; font-size: 14px; }
 #live::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #7df0b2; }
 #live.off::before { background: #ffc35c; }
 .who { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-#me-role { font-size: 13px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: #fff; color: var(--brand); }
+#me-role { font-size: 13px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: var(--yellow); color: var(--black); }
 nav { display: flex; gap: 4px; }
 nav button { background: transparent; border-color: transparent; padding: 0 12px; }
+header :focus-visible { outline-color: var(--yellow); }
+#unread { display: inline-block; min-width: 22px; padding: 0 6px; border-radius: 99px; background: var(--yellow); color: var(--black); font-size: 13px; line-height: 22px; text-align: center; }
 nav button:hover { background: #ffffff26; border-color: transparent; }
 
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; padding: 20px max(16px, 2.5vw) 12px; }
@@ -80,11 +81,11 @@ nav button:hover { background: #ffffff26; border-color: transparent; }
 #weekdays { font-size: 14px; color: var(--muted); text-align: center; padding: 8px 0; }
 #grid { flex: 1; grid-auto-rows: minmax(112px, 1fr); }
 .cell { border-top: 1px solid var(--line); border-right: 1px solid var(--line); padding: 4px; display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
-.cell.out { background: light-dark(#f6f7fa, #0c0f18); }
+.cell.out { background: light-dark(#f8ede2, #0c0a07); }
 .cell.out .num { color: var(--muted); font-weight: 400; }
 .cell.sel { box-shadow: inset 0 0 0 2px var(--action); }
 .num { align-self: flex-start; min-height: 30px; min-width: 30px; padding: 0 6px; border: 0; border-radius: 99px; background: none; font-size: 15px; }
-.now .num { background: var(--today); color: #131a2e; font-weight: 700; }
+.now .num { background: var(--yellow); color: var(--black); font-weight: 700; }
 .chip, .more { min-height: 24px; padding: 1px 7px; border: 0; border-radius: 5px; font-size: 13px; line-height: 22px; text-align: left; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip { background: var(--c); }
 .chip:hover { box-shadow: inset 0 0 0 1px var(--d); }
@@ -99,10 +100,12 @@ aside { background: var(--panel); padding: 20px; }
 
 dialog { width: min(520px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 24px; border: 0; border-radius: 16px; background: var(--bg); color: var(--ink); }
 dialog.wide { width: min(760px, calc(100% - 24px)); }
-dialog::backdrop { background: #0a1024a6; }
+dialog::backdrop { background: #0c0a07b3; }
 #event-form, #password-form { display: grid; gap: 14px; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+#reminders { display: grid; gap: 10px; margin-top: 14px; }
+#push-box { display: grid; gap: 10px; justify-items: start; margin-top: 14px; }
 #view-body { display: grid; gap: 10px; margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #people-form { display: grid; grid-template-columns: 1fr 1fr 120px auto; gap: 12px; align-items: end; margin: 16px 0; }
 #people { list-style: none; padding: 0; margin-top: 16px; }
@@ -114,7 +117,7 @@ dialog::backdrop { background: #0a1024a6; }
 .secret { font: 600 20px/1.6 ui-monospace, monospace; user-select: all; }
 
 #toasts { position: fixed; inset: auto auto 16px 16px; margin: 0; padding: 0; border: 0; background: none; width: min(380px, calc(100% - 32px)); }
-.toast { margin-top: 8px; padding: 12px 16px; border-radius: 10px; background: #131a2e; color: #fff; box-shadow: 0 0 0 1px #ffffff33; overflow-wrap: anywhere; }
+.toast { margin-top: 8px; padding: 12px 16px; border-radius: 10px; background: var(--black); color: #fff; white-space: pre-line; box-shadow: 0 0 0 1px #ffffff33; overflow-wrap: anywhere; }
 
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
@@ -124,7 +127,8 @@ dialog::backdrop { background: #0a1024a6; }
   .who { margin-left: 0; order: 3; }
   #live { margin-left: auto; }
   nav { order: 4; margin-left: auto; }
-  nav button { padding: 0 8px; font-size: 14px; }
+  nav { flex-wrap: wrap; gap: 2px; }
+  nav button { padding: 0 5px; font-size: 14px; white-space: nowrap; }
   .bar h1 { flex: 1 0 100%; }
   #grid { grid-auto-rows: minmax(58px, auto); }
   .cell { flex-flow: row wrap; align-content: flex-start; justify-content: center; gap: 3px; padding: 2px; }

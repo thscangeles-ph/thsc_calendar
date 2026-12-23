@@ -8,4 +8,4 @@ if (first) {
   console.log(`\nFirst start: sign in as "${first.username}"${process.env.ADMIN_PASSWORD ? ' with ADMIN_PASSWORD' : ` with the temporary password ${first.password}`}\nYou will be asked to choose a new one.\n`);
 }
 const port = Number(process.env.PORT) || 3000;
-createApp(db).listen(port, () => console.log(`THSC Calendar is running at http://localhost:${port}`));
+createApp(db, { timeZone: process.env.TIME_ZONE, pushContact: process.env.PUSH_CONTACT }).listen(port, () => console.log(`THSC Calendar is running at http://localhost:${port}`));

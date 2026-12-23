@@ -2,8 +2,14 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../db.js';
 import { createApp, ensureAdmin } from '../app.js';
+import { schedule } from '../reminders.js';
+import { validSubscription } from '../push.js';
 
 let base, server;
+let clock = Date.parse('2026-01-01T00:00:00Z');
+const pushed = [];
+const at = (s) => { clock = Date.parse(`${s}:00Z`); };
+const sendPush = async (sub, m) => { pushed.push({ ...m, to: sub.endpoint }); };
 const people = {};
 
 function client() {
@@ -48,7 +54,7 @@ const event = (over) => ({ title: 'Rounds', category: 'duty', start_date: '2026-
 before(async () => {
   const db = openDb(':memory:');
   const first = await ensureAdmin(db);
-  server = createApp(db);
+  server = createApp(db, { now: () => clock, sendPush });
   await new Promise((r) => server.listen(0, r));
   base = `http://127.0.0.1:${server.address().port}`;
   people.admin = client();
@@ -133,4 +139,56 @@ test('repeated wrong passwords are blocked', async () => {
   const codes = [];
   for (let i = 0; i < 11; i++) codes.push((await c('POST', 'login', { username: 'nobody', password: 'x' })).status);
   assert.deepEqual([codes[9], codes[10]], [401, 429]);
+});
+
+const subscriptionFor = (n) => ({ endpoint: `https://fcm.googleapis.com/fcm/send/${n}`, keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } });
+
+test('reminders fall 3 days before, 2 days before and at the start', () => {
+  const show = (e) => schedule(event(e)).map((r) => [r.days, new Date(r.due).toISOString().slice(0, 16)]);
+  assert.deepEqual(show({ start_date: '2026-03-02' , end_date: '2026-03-02', start_time: '14:00', end_time: '15:00' }),
+    [[3, '2026-02-27T08:00'], [2, '2026-02-28T08:00'], [0, '2026-03-02T14:00']]);
+  assert.equal(show({ start_time: null, end_time: null })[2][1], '2026-01-10T08:00');
+});
+
+test('each reminder is pushed once, at its time, and follows a moved event', async () => {
+  assert.equal((await people.staff('POST', 'push', subscriptionFor('s'))).status, 200);
+  // Saving an unrelated event makes the server check for due reminders.
+  const check = async (time) => {
+    at(time);
+    pushed.length = 0;
+    await people.admin('POST', 'events', event({ title: 'tick', start_date: '2030-01-01', end_date: '2030-01-01' }));
+    return pushed.map((p) => p.title);
+  };
+  const on = (day) => event({ title: 'Audit', start_date: day, end_date: day, start_time: '14:00', end_time: '15:00' });
+  at('2026-06-01T12:00');
+  const { data: e } = await people.doctor('POST', 'events', on('2026-06-10'));
+  assert.deepEqual(await check('2026-06-07T07:59'), []);
+  assert.deepEqual(await check('2026-06-07T08:00'), ['In 3 days: Audit']);
+  assert.deepEqual(await check('2026-06-07T08:01'), []);
+  assert.deepEqual(await check('2026-06-08T09:30'), ['In 2 days: Audit']);
+  assert.deepEqual(await check('2026-06-09T09:30'), []);
+  const list = async () => (await people.staff('GET', 'reminders')).data.items;
+  assert.deepEqual((await list()).map((r) => [r.title, r.unread]), [['Audit', true]]);
+  await people.staff('POST', 'reminders/seen', { id: (await list())[0].id });
+  assert.equal((await list())[0].unread, false);
+
+  await people.doctor('PUT', `events/${e.id}`, { ...on('2026-06-20'), version: 1 });
+  assert.deepEqual(await list(), []);
+  assert.deepEqual(await check('2026-06-10T14:00'), [], 'nothing on the old date');
+  assert.deepEqual(await check('2026-06-17T08:00'), ['In 3 days: Audit']);
+  assert.deepEqual(await check('2026-06-20T14:00'), ['Starting now: Audit']);
+
+  await people.staff('DELETE', 'push', { endpoint: subscriptionFor('s').endpoint });
+  at('2026-06-20T14:05');
+  pushed.length = 0;
+  await people.doctor('POST', 'events', on('2026-06-20'));
+  assert.deepEqual(pushed, [], 'no push after turning it off');
+  at('2026-01-01T00:00');
+});
+
+test('push goes only to real browser push services', () => {
+  assert.ok(validSubscription(subscriptionFor('x')));
+  for (const endpoint of ['http://fcm.googleapis.com/x', 'https://localhost/x', 'https://fcm.googleapis.com.evil.test/x', 'nope']) {
+    assert.ok(!validSubscription({ ...subscriptionFor('x'), endpoint }), endpoint);
+  }
 });

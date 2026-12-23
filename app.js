@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { checkPassword, hashPassword, hashToken, newToken, tempPassword } from './auth.js';
+import { sender, validSubscription, vapidKeys } from './push.js';
+import { message, schedule, wallDate, wallNow } from './reminders.js';
 
 const ROLES = ['staff', 'doctor', 'admin'];
 const CATEGORIES = ['meeting', 'duty', 'leave', 'training', 'holiday', 'other'];
@@ -8,12 +10,17 @@ const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX = 10;
 const HEARTBEAT_MS = 25_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const asset = (file, type) => ({ type, body: readFileSync(new URL(`./public/${file}`, import.meta.url)) });
 const ASSETS = {
   '/': asset('index.html', 'text/html; charset=utf-8'),
   '/style.css': asset('style.css', 'text/css; charset=utf-8'),
   '/client.js': asset('client.js', 'text/javascript; charset=utf-8'),
+  '/sw.js': asset('sw.js', 'text/javascript; charset=utf-8'),
+  '/manifest.json': asset('manifest.json', 'application/manifest+json'),
+  '/icon-192.png': asset('icon-192.png', 'image/png'),
+  '/icon-512.png': asset('icon-512.png', 'image/png'),
   '/icon.svg': asset('icon.svg', 'image/svg+xml'),
   '/font.woff2': asset('font.woff2', 'font/woff2'),
 };
@@ -96,7 +103,9 @@ export async function ensureAdmin(db, username = 'admin', password) {
   return { username, password: initial };
 }
 
-export function createApp(db) {
+export function createApp(db, { timeZone = 'Asia/Manila', now = () => wallNow(timeZone), pushContact, sendPush } = {}) {
+  const vapid = vapidKeys(db);
+  sendPush ??= sender(vapid, pushContact);
   const streams = new Set();
   const attempts = new Map();
   // Checked for unknown usernames too, so response time does not reveal who has an account.
@@ -130,6 +139,7 @@ export function createApp(db) {
   const heartbeat = setInterval(() => {
     dropDeadStreams();
     for (const s of streams) s.res.write(': ping\n\n');
+    sendReminders();
     for (const [key, a] of attempts) if (a.until < Date.now()) attempts.delete(key);
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
   }, HEARTBEAT_MS);
@@ -157,7 +167,8 @@ export function createApp(db) {
     return publicUser(user);
   }
 
-  function logout({ req, res, hash }) {
+  function logout({ req, res, hash, user, body }) {
+    pushOff({ user, body });
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
     dropDeadStreams();
     res.setHeader('Set-Cookie', cookie(req, '', 0));
@@ -201,6 +212,7 @@ export function createApp(db) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...Object.values(e), user.id, user.id, Date.now());
     const saved = getEvent(lastInsertRowid);
     announce('added', saved, user);
+    sendReminders();
     return saved;
   }
 
@@ -224,7 +236,12 @@ export function createApp(db) {
       location = ?, notes = ?, updated_by = ?, updated_at = ?, version = version + 1 WHERE id = ?`)
       .run(...Object.values(parseEvent(body)), user.id, Date.now(), id);
     const saved = getEvent(id);
+    // A moved event starts its reminders afresh; those for the old date no longer hold.
+    for (const { days, due } of schedule(saved)) {
+      db.prepare('DELETE FROM reminders WHERE event_id = ? AND days = ? AND due <> ?').run(id, days, due);
+    }
     announce('updated', saved, user);
+    sendReminders();
     return saved;
   }
 
@@ -232,6 +249,64 @@ export function createApp(db) {
     const e = editable(user, id, body.version);
     db.prepare('DELETE FROM events WHERE id = ?').run(id);
     announce('removed', e, user);
+    return {};
+  }
+
+  function sendReminders() {
+    const t = now();
+    const soon = db.prepare(`${EVENT_SQL} WHERE e.start_date BETWEEN ? AND ?`).all(wallDate(t - DAY_MS), wallDate(t + 3 * DAY_MS));
+    for (const e of soon) {
+      for (const { days, due, until } of schedule(e)) {
+        if (t < due || t >= until) continue;
+        // Recorded before sending: a crash may lose a reminder but never repeats one.
+        if (!db.prepare('INSERT OR IGNORE INTO reminders (event_id, days, due) VALUES (?, ?, ?)').run(e.id, days, due).changes) continue;
+        const m = message(e, days);
+        broadcast({ type: 'reminder', ...m });
+        pushToAll(m, Math.max(60, Math.round((until - t) / 1000)));
+      }
+    }
+  }
+
+  function pushToAll(m, ttl) {
+    const subs = db.prepare(`SELECT p.* FROM push_subscriptions p JOIN users u ON u.id = p.user_id WHERE u.active = 1`).all();
+    for (const s of subs) {
+      sendPush({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, m, ttl).catch((err) => {
+        if (err.statusCode === 404 || err.statusCode === 410) { // the browser unsubscribed
+          db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(s.endpoint);
+        } else console.error('Push notification failed:', err.statusCode || err.message);
+      });
+    }
+  }
+
+  // The latest reminder for each event that is not over yet.
+  function listReminders({ user }) {
+    const items = db.prepare(`SELECT MAX(r.id) AS id, e.id AS event_id, e.title, e.category, e.start_date, e.end_date,
+        e.start_time, e.end_time, e.location
+      FROM reminders r JOIN events e ON e.id = r.event_id WHERE e.end_date >= ?
+      GROUP BY e.id ORDER BY e.start_date, e.start_time`).all(wallDate(now()));
+    const seen = db.prepare('SELECT last_id FROM reminders_seen WHERE user_id = ?').get(user.id)?.last_id ?? 0;
+    return { items: items.map((r) => ({ ...r, unread: r.id > seen })), vapidKey: vapid.publicKey };
+  }
+
+  function seeReminders({ user, body }) {
+    if (!Number.isSafeInteger(body.id)) throw new HttpError(400, 'Invalid request.');
+    db.prepare(`INSERT INTO reminders_seen VALUES (?, ?)
+      ON CONFLICT (user_id) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)`).run(user.id, body.id);
+    return {};
+  }
+
+  function pushOn({ user, body }) {
+    if (!validSubscription(body)) throw new HttpError(400, 'This browser’s notification service is not supported.');
+    db.prepare(`INSERT INTO push_subscriptions VALUES (?, ?, ?)
+      ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, keys = excluded.keys`)
+      .run(body.endpoint, user.id, JSON.stringify({ p256dh: body.keys.p256dh, auth: body.keys.auth }));
+    return {};
+  }
+
+  function pushOff({ user, body }) {
+    if (typeof body.endpoint === 'string') {
+      db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?').run(body.endpoint, user.id);
+    }
     return {};
   }
 
@@ -277,6 +352,7 @@ export function createApp(db) {
     if (!getUser(id)) throw new HttpError(404, 'That account does not exist.');
     const password = tempPassword();
     db.prepare('UPDATE users SET password = ?, must_change = 1 WHERE id = ?').run(await hashPassword(password), id);
+    db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(id);
     endSessions(id);
     return { password };
   }
@@ -292,6 +368,10 @@ export function createApp(db) {
     'POST /api/events': [createEvent, 'user'],
     'PUT /api/events/:id': [updateEvent, 'user'],
     'DELETE /api/events/:id': [deleteEvent, 'user'],
+    'GET /api/reminders': [listReminders, 'user'],
+    'POST /api/reminders/seen': [seeReminders, 'user'],
+    'POST /api/push': [pushOn, 'user'],
+    'DELETE /api/push': [pushOff, 'user'],
     'GET /api/users': [listUsers, 'admin'],
     'POST /api/users': [createUser, 'admin'],
     'PUT /api/users/:id': [updateUser, 'admin'],
@@ -349,5 +429,6 @@ export function createApp(db) {
     });
   });
   server.on('close', () => clearInterval(heartbeat));
+  sendReminders(); // catch up on any that came due while the server was off
   return server;
 }

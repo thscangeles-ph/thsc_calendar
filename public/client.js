@@ -292,11 +292,12 @@ async function refresh() {
     if (!me) return;
     if (user.must_change) return enter(user);
     showMe(user);
-    await Promise.all([loadEvents(), $('#people-dialog').open && user.role === 'admin' && loadPeople()]);
+    await Promise.all([loadEvents(), loadReminders(), $('#people-dialog').open && user.role === 'admin' && loadPeople()]);
   } catch { /* the Live indicator already shows the problem, and reconnecting retries */ }
 }
 
 function onLive(m) {
+  if (m.type === 'reminder') toast(`${m.title}\n${m.body}`);
   if (m.type === 'event' && m.byId !== me.id) {
     toast(`${m.by} ${m.action} “${m.title}” (${fmtDate(m.date)})`);
     if (editing?.id === m.id) {
@@ -317,6 +318,84 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) disconnect();
   else connect();
 });
+
+/* ---------- reminders ---------- */
+
+const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+let reminders = { items: [] };
+
+async function loadReminders() {
+  reminders = await api('GET', 'reminders');
+  const unread = reminders.items.filter((r) => r.unread).length;
+  $('#unread').hidden = !unread;
+  $('#unread').textContent = unread;
+  $('#unread').ariaLabel = `${unread} new`;
+  if ($('#reminders-dialog').open) renderReminders();
+}
+
+function countdown(day) {
+  const days = Math.round((parse(day) - parse(iso(new Date()))) / 86_400_000);
+  if (days < 0) return 'Under way';
+  return days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : `In ${days} days`;
+}
+
+function renderReminders() {
+  $('#reminders').replaceChildren(...(reminders.items.length ? reminders.items.map((r) =>
+    h('button', { className: `item ${r.category}`, onclick: () => { $('#reminders-dialog').close(); select(r.start_date); } },
+      h('b', {}, `${countdown(r.start_date)}: ${r.title}`),
+      h('span', {}, r.start_date === r.end_date ? `${fmtDate(r.start_date)}, ${when(r)}` : when(r)),
+      ...(r.location ? [h('span', {}, r.location)] : [])))
+    : [h('p', { className: 'muted' }, 'No reminders right now.')]));
+  const last = Math.max(0, ...reminders.items.map((r) => r.id));
+  if (reminders.items.some((r) => r.unread)) api('POST', 'reminders/seen', { id: last }).then(() => { $('#unread').hidden = true; }).catch(() => {});
+}
+
+const subscription = async () => (pushSupported ? (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null);
+
+async function renderPush() {
+  const on = await subscription();
+  const denied = pushSupported && Notification.permission === 'denied';
+  $('#push-toggle').hidden = !pushSupported || denied;
+  $('#push-toggle').className = on ? '' : 'primary';
+  $('#push-toggle').textContent = on ? 'Turn off on this device' : 'Turn on notifications';
+  $('#push-text').textContent = !pushSupported
+    ? 'This browser cannot show notifications here. On iPhone or iPad, tap Share, then “Add to Home Screen”, and open the calendar from there.'
+    : denied ? 'Notifications are blocked. Allow them for this site in your browser settings, then reopen this window.'
+      : on ? 'Notifications are on for this device, even when the calendar is closed.'
+        : 'Get reminders on this device, even when the calendar is closed.';
+}
+
+$('#open-reminders').addEventListener('click', () => {
+  $('#push-box .error').textContent = '';
+  renderReminders();
+  $('#reminders-dialog').showModal();
+  renderPush();
+});
+
+$('#push-toggle').addEventListener('click', async () => {
+  const error = $('#push-box .error');
+  error.textContent = '';
+  $('#push-toggle').disabled = true;
+  try {
+    const existing = await subscription();
+    if (existing) {
+      await api('DELETE', 'push', { endpoint: existing.endpoint });
+      await existing.unsubscribe();
+    } else if (await Notification.requestPermission() === 'granted') {
+      await navigator.serviceWorker.register('/sw.js');
+      const worker = await navigator.serviceWorker.ready;
+      const sub = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: reminders.vapidKey });
+      try { await api('POST', 'push', sub.toJSON()); } catch (err) { await sub.unsubscribe(); throw err; }
+    }
+  } catch (err) {
+    error.textContent = err.status === undefined ? 'This browser could not turn on notifications.' : err.message;
+  }
+  $('#push-toggle').disabled = false;
+  renderPush();
+});
+
+// Tapping a notification while the calendar is already open.
+if (pushSupported) navigator.serviceWorker.addEventListener('message', (m) => { if (me && !me.must_change) select(m.data.day); });
 
 /* ---------- people (admin) ---------- */
 
@@ -387,6 +466,8 @@ function enter(user) {
   renderCalendar();
   setLive(false);
   connect();
+  // This device's notifications follow whoever is signed in on it.
+  subscription().then((s) => s && api('POST', 'push', s.toJSON())).catch(() => {});
 }
 
 function showLogin(message = '') {
@@ -425,7 +506,11 @@ onSubmit('#password-form', async (f) => {
 $('#password-dialog').addEventListener('close', () => { if (me?.must_change) openPassword(); });
 $('#open-password').addEventListener('click', openPassword);
 $('#logout').addEventListener('click', async () => {
-  try { await api('POST', 'logout'); } catch (err) { if (err.status !== 401) return toast(err.message); }
+  const sub = await subscription().catch(() => null);
+  try {
+    await api('POST', 'logout', { endpoint: sub?.endpoint });
+    await sub?.unsubscribe().catch(() => {});
+  } catch (err) { if (err.status !== 401) return toast(err.message); }
   showLogin();
 });
 
@@ -442,6 +527,12 @@ $('#weekdays').append(...Array.from({ length: 7 }, (_, i) =>
 renderFilters();
 
 async function start() {
+  const day = new URLSearchParams(location.search).get('day'); // from a tapped notification
+  if (/^\d{4}-\d\d-\d\d$/.test(day)) {
+    selected = day;
+    month = new Date(parse(day).getFullYear(), parse(day).getMonth(), 1);
+    history.replaceState(null, '', '/');
+  }
   try { enter(await api('GET', 'me')); } catch (err) {
     showLogin(err.status === 401 ? '' : err.message);
   }

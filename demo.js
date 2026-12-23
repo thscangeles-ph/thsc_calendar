@@ -28,9 +28,11 @@ for (const [title, category, from, to, start, end, location, notes, by] of [
   ['Morning huddle', 'meeting', today, today, '08:00', '08:20', 'Nurses’ station', '', 3],
   ['Overnight duty', 'duty', today, today + 1, '22:00', '06:00', 'Emergency room', '', 2],
   ['Fire drill', 'training', today, today, '15:00', '15:30', 'Whole building', 'Assemble at the front parking area.', 1],
+  ['Medical mission planning', 'meeting', today + 2, today + 2, '10:00', '11:00', 'Conference room', '', 1],
+  ['Equipment inspection', 'other', today + 3, today + 3, '13:00', '15:00', 'Laboratory', '', 3],
   ['Clinic closed', 'holiday', 25, 25, null, null, '', '', 1],
 ]) add.run(title, category, day(from), day(to), start, end, location, notes, by, by, Date.now());
 
 const port = Number(process.env.PORT) || 3000;
-createApp(db).listen(port, '127.0.0.1', () => console.log(
+createApp(db, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).listen(port, '127.0.0.1', () => console.log(
   `Demo running at http://localhost:${port}\nSign in as admin, doctor or staff. Password for all three: demo1234\nNothing is saved when you stop it.`));
