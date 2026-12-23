@@ -259,41 +259,102 @@ $('#view-dialog').addEventListener('close', () => { viewingId = null; });
 
 /* ---------- live updates ---------- */
 
-function setLive(on) {
-  $('#live').className = on ? '' : 'off';
-  $('#live').textContent = on ? 'Live' : 'Reconnecting…';
+// A signal arrives within moments of any change, and the page then asks the server for the news.
+// It also asks every so often regardless, in case the signal is down or one was missed.
+const SLOW_POLL = 60;
+let liveConfig = null;
+let since = null; // the last change this page has caught up with
+let socketUp = false;
+let syncing = false;
+let syncAgain = false;
+let pollTimer;
+let connection = 0; // goes up on every connect and disconnect, so that late answers are ignored
+
+function setLive(online) {
+  const instant = socketUp || liveConfig?.poll <= 2;
+  $('#live').className = online && instant ? '' : 'off';
+  $('#live').textContent = !online ? 'Reconnecting…' : instant ? 'Live' : `Updates every ${liveConfig?.poll ?? 10} s`;
 }
 
 function connect() {
   disconnect();
-  source = new EventSource('/api/stream');
-  // Reload on every (re)connect: anything missed while offline is caught up here.
-  source.onopen = () => { setLive(true); refresh(); };
-  source.onmessage = (m) => onLive(JSON.parse(m.data));
-  source.onerror = () => {
-    setLive(false);
-    refresh(); // signs out if the session is what ended
-    if (source?.readyState === EventSource.CLOSED) {
-      clearTimeout(retryTimer);
-      retryTimer = setTimeout(connect, 4000);
-    }
-  };
+  sync();
 }
 
 function disconnect() {
+  connection++;
+  clearTimeout(pollTimer);
   clearTimeout(retryTimer);
   source?.close();
   source = null;
+  socketUp = false;
+  since = null;
+}
+
+async function sync() {
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  clearTimeout(pollTimer);
+  const mine = connection;
+  let online = false;
+  try {
+    liveConfig ??= await api('GET', 'live');
+    const news = await api('GET', since === null ? 'sync' : `sync?since=${since}`);
+    if (mine === connection) {
+      showMe(news.me);
+      if (news.last !== since) await refresh();
+      if (mine === connection) {
+        since = news.last; // only now: a failed refresh is tried again
+        news.messages.forEach(onLive);
+        online = true;
+      }
+    }
+  } catch (err) {
+    if (err.status === 403) start(); // the account now needs a new password
+  }
+  syncing = false;
+  if (!me || me.must_change || document.hidden) return;
+  if (mine !== connection || syncAgain) { syncAgain = false; return sync(); }
+  if (online && liveConfig.url && !source) openSocket();
+  setLive(online);
+  pollTimer = setTimeout(sync, (online && socketUp ? SLOW_POLL : liveConfig?.poll ?? 5) * 1000);
+}
+
+// Listens on the Supabase Realtime channel. The signal is empty, so nothing private passes through it.
+function openSocket() {
+  const { url, key, channel } = liveConfig;
+  const topic = `realtime:${channel}`;
+  const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/realtime/v1/websocket?apikey=${encodeURIComponent(key)}&vsn=1.0.0`);
+  let ref = 1;
+  let unanswered = 0;
+  const send = (to, event, payload) => ws.send(JSON.stringify({ topic: to, event, payload, ref: String(ref++), join_ref: '1' }));
+  const heartbeat = setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (unanswered++ > 1) ws.close();
+    else send('phoenix', 'heartbeat', {});
+  }, 20_000);
+  source = ws;
+  ws.onopen = () => send(topic, 'phx_join', { config: { broadcast: { ack: false, self: false }, presence: { key: '' }, postgres_changes: [], private: false } });
+  ws.onmessage = ({ data }) => {
+    const m = JSON.parse(data);
+    unanswered = 0;
+    if (m.topic !== topic) return;
+    if (m.event === 'phx_reply' && m.ref === '1' && m.payload.status === 'ok') { socketUp = true; sync(); }
+    else if (m.event === 'broadcast') sync();
+    else if (m.event === 'phx_error' || m.event === 'phx_close' || m.payload?.status === 'error') ws.close();
+  };
+  ws.onclose = () => {
+    clearInterval(heartbeat);
+    if (source !== ws) return;
+    socketUp = false;
+    sync();
+    // Until this clears, "source" stays set and syncs do not open another connection.
+    retryTimer = setTimeout(() => { source = null; }, 15_000);
+  };
 }
 
 async function refresh() {
-  try {
-    const user = await api('GET', 'me');
-    if (!me) return;
-    if (user.must_change) return enter(user);
-    showMe(user);
-    await Promise.all([loadEvents(), loadReminders(), $('#people-dialog').open && user.role === 'admin' && loadPeople()]);
-  } catch { /* the Live indicator already shows the problem, and reconnecting retries */ }
+  await Promise.all([loadEvents(), loadReminders(), $('#people-dialog').open && me?.role === 'admin' && loadPeople()]);
 }
 
 function onLive(m) {
@@ -309,10 +370,9 @@ function onLive(m) {
     }
     if (viewingId === m.id && m.action === 'removed') $('#view-dialog').close();
   }
-  refresh();
 }
 
-// Hidden tabs let go of their connection, since browsers cap how many one site may hold.
+// Hidden tabs stop asking, which saves battery and the hosting allowance. Push notifications still arrive.
 document.addEventListener('visibilitychange', () => {
   if (!me || me.must_change) return;
   if (document.hidden) disconnect();
@@ -464,7 +524,8 @@ function enter(user) {
   $('#app').hidden = user.must_change;
   if (user.must_change) { disconnect(); return openPassword(); }
   renderCalendar();
-  setLive(false);
+  $('#live').className = 'off';
+  $('#live').textContent = 'Connecting…';
   connect();
   // This device's notifications follow whoever is signed in on it.
   subscription().then((s) => s && api('POST', 'push', s.toJSON())).catch(() => {});
@@ -473,6 +534,7 @@ function enter(user) {
 function showLogin(message = '') {
   me = null;
   events = [];
+  liveConfig = null;
   loadSeq++;
   disconnect();
   for (const d of document.querySelectorAll('dialog[open]')) d.close();

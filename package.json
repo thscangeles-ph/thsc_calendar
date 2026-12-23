@@ -1,6 +1,6 @@
 {
   "name": "thsc-calendar",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Shared company calendar with staff, doctor and admin logins and live updates",
@@ -8,11 +8,15 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "start": "node server.js",
     "demo": "node demo.js",
     "test": "node --test"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.7",
+    "pg": "^8.23.1",
     "web-push": "^4.0.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4"
   }
 }

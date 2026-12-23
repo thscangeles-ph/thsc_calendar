@@ -17,7 +17,6 @@ If two people edit the same event, the second is told and asked to load the late
 
 Everyone is reminded of every event **3 days before** and **2 days before** (at 8:00 AM), and **when it starts** (8:00 AM for all-day events). Reminders appear in the calendar under **Reminders**. To also get them as phone or computer notifications when the calendar is closed, each person opens **Reminders** and chooses **Turn on notifications** once per device.
 
-- Device notifications need the app to be on an HTTPS address (or `localhost`).
 - On iPhone and iPad, first use Share, then **Add to Home Screen**, and open the calendar from there.
 - An event added late skips the reminders whose day has already passed. A moved event gets new ones.
 
@@ -35,29 +34,33 @@ npm run demo
 
 Open http://localhost:3000 and sign in as `admin`, `doctor` or `staff`, password `demo1234`. Use two different browsers (or a private window) to watch changes sync. Demo data is made up and disappears when you stop it.
 
-## Run it for real
+## Put it on Vercel
 
-```bash
-npm start
-```
+The app runs on Vercel, with a Supabase database added through Vercel. Supabase also carries the live-update signal and the once-a-minute reminder timer.
 
-The first start prints a temporary password for the `admin` account. Sign in, choose your own password, then add everyone under **People**. Each person gets a temporary password that they replace at first sign-in.
+1. In Vercel, choose **Add New → Project** and import this repository. Keep the suggested settings.
+2. In the new project, open **Storage**, add **Supabase**, and choose the **Singapore** region (the app runs there too). Connect it to the project.
+3. Open **Settings → Environment Variables** and add `ADMIN_PASSWORD`: a temporary password of at least 8 characters.
+4. Open **Deployments** and **Redeploy** the latest one, so that it picks up both.
+5. Open the site and sign in as `admin` with that password. You will be asked to choose a new one. Then add everyone under **People**.
 
-| Setting (environment variable) | Default |
+`ADMIN_PASSWORD` is only used while there are no accounts, so you can delete it afterwards.
+
+| Optional environment variable | Default |
 |---|---|
-| `PORT` | `3000` |
-| `DB_FILE` | `data/calendar.db` |
 | `TIME_ZONE`, which decides when reminders go out | `Asia/Manila` |
 | `PUSH_CONTACT`, a `mailto:` address the push services can reach you at | `mailto:admin@example.com` |
-| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | `admin`, random. Used on the first start only |
+| `ADMIN_USERNAME`, for the first account | `admin` |
 
-### Hosting
+### Good to know
 
-- Use a host that runs **one always-on Node process with a persistent disk**, and point `DB_FILE` at that disk. Serverless hosts such as Vercel will not work with this version: they keep neither the database file nor the live connections.
-- Serve it over HTTPS. The proxy must set `X-Forwarded-Proto: https` (most do), which marks the login cookie as secure.
-- Back up the database regularly. Copy it while the app is stopped, or use `sqlite3 calendar.db ".backup copy.db"`.
+- **Live updates:** next to the name, **Live** means changes arrive at once. If the signal is unavailable, it says **Updates every 10 s** and the page checks for itself.
+- **Reminder timing:** the Supabase timer sets itself up on the first visit to the live site. If the project log says `Optional setup failed`, reminders still go out while anyone has the calendar open, and otherwise from Vercel's own timer, up to about 30 minutes late.
+- **Preview deployments** use the same database as the live site unless you connect a separate one.
 - Everyone who signs in can read every event, so keep patient details out of titles and notes.
 
 ## Code
 
-`server.js` starts the app, `app.js` holds the API, permissions and live updates, `auth.js` the passwords, `db.js` the tables, `reminders.js` the reminder times, `push.js` device notifications, and `public/` the web page. Run the tests with `npm test`.
+`public/` is the web page. `api/index.js` is the entry point on Vercel. In `lib/`, `app.js` holds the API and permissions, `db.js` the tables, `reminders.js` the reminder times, `push.js` device notifications, `timer.js` the Supabase timer and `auth.js` the passwords.
+
+Run the tests with `npm test`. They use an in-memory database; set `TEST_DATABASE_URL` to an empty Postgres database to test against a real server.

@@ -1,11 +1,16 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { openDb } from '../db.js';
-import { createApp, ensureAdmin } from '../app.js';
-import { schedule } from '../reminders.js';
-import { validSubscription } from '../push.js';
+import { createServer } from 'node:http';
+import { createHandler } from '../lib/app.js';
+import { openPostgres } from '../lib/db.js';
+import { openMemory } from '../lib/memory-db.js';
+import { schedule } from '../lib/reminders.js';
+import { validSubscription } from '../lib/push.js';
 
-let base, server;
+// Runs in memory. Set TEST_DATABASE_URL to an empty database to use a real Postgres server.
+const { TEST_DATABASE_URL } = process.env;
+
+let base, server, db;
 let clock = Date.parse('2026-01-01T00:00:00Z');
 const pushed = [];
 const at = (s) => { clock = Date.parse(`${s}:00Z`); };
@@ -22,20 +27,8 @@ function client() {
     if (set) cookie = set.split(';')[0];
     return { status: res.status, data: await res.json() };
   };
-  call.stream = async () => {
-    const res = await fetch(`${base}/api/stream`, { headers: { cookie } });
-    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = '';
-    return async () => { // next message, or null when the server ends the stream
-      for (;;) {
-        const m = /data: (.*)\n\n/.exec(buffer);
-        if (m) { buffer = buffer.slice(m.index + m[0].length); return JSON.parse(m[1]); }
-        const { done, value } = await reader.read();
-        if (done) return null;
-        buffer += value;
-      }
-    };
-  };
+  call.last = async () => (await call('GET', 'sync')).data.last;
+  call.news = async (since) => (await call('GET', `sync?since=${since}`)).data.messages;
   return call;
 }
 
@@ -52,34 +45,43 @@ async function join(username, role) {
 const event = (over) => ({ title: 'Rounds', category: 'duty', start_date: '2026-01-10', end_date: '2026-01-10', start_time: '08:00', end_time: '09:00', ...over });
 
 before(async () => {
-  const db = openDb(':memory:');
-  const first = await ensureAdmin(db);
-  server = createApp(db, { now: () => clock, sendPush });
+  db = TEST_DATABASE_URL ? openPostgres(TEST_DATABASE_URL) : await openMemory();
+  // Two separate copies answering in turn, as on Vercel, where nothing may depend on one copy's memory.
+  const copies = [1, 2].map(() => createHandler(db, { adminPassword: 'first-pass-1', now: () => clock, sendPush }));
+  let turn = 0;
+  server = createServer((req, res) => copies[turn++ % 2](req, res));
   await new Promise((r) => server.listen(0, r));
   base = `http://127.0.0.1:${server.address().port}`;
   people.admin = client();
-  await people.admin('POST', 'login', first);
-  await people.admin('POST', 'password', { current: first.password, next: 'password-1' });
+  await people.admin('POST', 'login', { username: 'Admin', password: 'first-pass-1' });
+  await people.admin('POST', 'password', { current: 'first-pass-1', next: 'password-1' });
   people.doctor = await join('doc', 'doctor');
   people.staff = await join('stf', 'staff');
 });
-after(() => { server.closeAllConnections(); server.close(); });
+after(async () => { server.closeAllConnections(); server.close(); await db.close(); });
 
 test('nothing is readable without signing in', async () => {
-  for (const path of ['me', 'events?from=2026-01-01&to=2026-01-31', 'users', 'stream']) {
+  for (const path of ['me', 'events?from=2026-01-01&to=2026-01-31', 'users', 'sync', 'live']) {
     assert.equal((await client()('GET', path)).status, 401, path);
   }
 });
 
-test('one person’s changes reach the others live', async () => {
-  const next = [await people.staff.stream(), await people.admin.stream()];
+test('one person’s changes reach the others in order', async () => {
+  const since = await people.staff.last();
   const { data: e } = await people.doctor('POST', 'events', event());
   await people.doctor('PUT', `events/${e.id}`, event({ title: 'Late rounds', version: e.version }));
   await people.doctor('DELETE', `events/${e.id}`, { version: e.version + 1 });
-  for (const n of next) {
-    assert.deepEqual([await n(), await n(), await n()].map((m) => [m.action, m.title]),
+  for (const who of [people.staff, people.admin]) {
+    assert.deepEqual((await who.news(since)).map((m) => [m.action, m.title]),
       [['added', 'Rounds'], ['updated', 'Late rounds'], ['removed', 'Late rounds']]);
   }
+  assert.deepEqual(await people.staff.news(since + 3), []);
+});
+
+test('of several edits at the same moment, only one wins', async () => {
+  const { data: e } = await people.doctor('POST', 'events', event());
+  const results = await Promise.all([1, 2, 3, 4].map((n) => people.doctor('PUT', `events/${e.id}`, event({ title: `Edit ${n}`, version: 1 }))));
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409, 409, 409]);
 });
 
 test('people change only their own events; admins change any', async () => {
@@ -119,12 +121,9 @@ test('only admins manage people, and the last admin is protected', async () => {
   assert.equal((await people.admin('PUT', 'users/1', { active: false })).status, 400);
 });
 
-test('deactivating someone ends their session and live stream', async () => {
+test('deactivating someone ends their session', async () => {
   const temp = await join('temp', 'staff');
-  const next = await temp.stream();
   await people.admin('PUT', `users/${temp.id}`, { active: false });
-  let m;
-  do m = await next(); while (m);
   assert.equal((await temp('GET', 'me')).status, 401);
   assert.equal((await client()('POST', 'login', { username: 'temp', password: 'password-1' })).status, 401);
 });
@@ -183,6 +182,18 @@ test('each reminder is pushed once, at its time, and follows a moved event', asy
   pushed.length = 0;
   await people.doctor('POST', 'events', on('2026-06-20'));
   assert.deepEqual(pushed, [], 'no push after turning it off');
+  at('2026-01-01T00:00');
+});
+
+test('checks running at the same moment send a reminder once', async () => {
+  await people.staff('POST', 'push', subscriptionFor('s'));
+  at('2027-02-01T12:00');
+  await people.staff('POST', 'events', event({ title: 'Race', start_date: '2027-02-10', end_date: '2027-02-10' }));
+  at('2027-02-07T08:00');
+  pushed.length = 0;
+  const tick = event({ title: 'tick', start_date: '2030-01-01', end_date: '2030-01-01' });
+  await Promise.all([1, 2, 3, 4, 5].map(() => people.admin('POST', 'events', tick)));
+  assert.deepEqual(pushed.map((p) => p.title), ['In 3 days: Race']);
   at('2026-01-01T00:00');
 });
 
