@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>THSC Calendar</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/client.js"></script>
+</head>
+<body>
+
+<main id="login" hidden>
+  <form id="login-form" class="card">
+    <img src="/icon.svg" alt="" width="52" height="52">
+    <h1>THSC Calendar</h1>
+    <p class="muted">Sign in with your staff, doctor or admin account.</p>
+    <label>Username <input id="login-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>Password <input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
+    <p class="error" role="alert"></p>
+    <button class="primary">Sign in</button>
+    <p class="muted small">Forgot your password? Ask an admin to reset it.</p>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <img src="/icon.svg" alt="" width="32" height="32">
+    <strong class="brand">THSC Calendar</strong>
+    <span id="live" role="status"></span>
+    <span class="who"><b id="me-name"></b><span id="me-role"></span></span>
+    <nav>
+      <button id="open-people" hidden>People</button>
+      <button id="open-password">Password</button>
+      <button id="logout">Sign out</button>
+    </nav>
+  </header>
+
+  <div class="bar">
+    <h1 id="month"></h1>
+    <div class="steps">
+      <button id="prev" aria-label="Previous month">‹</button>
+      <button id="today">Today</button>
+      <button id="next" aria-label="Next month">›</button>
+    </div>
+    <button id="new" class="primary">Add event</button>
+  </div>
+  <div id="filters" role="group" aria-label="Show categories"></div>
+
+  <main class="layout">
+    <section aria-label="Month">
+      <div id="weekdays" aria-hidden="true"></div>
+      <div id="grid"></div>
+    </section>
+    <aside aria-labelledby="day-title">
+      <h2 id="day-title"></h2>
+      <div id="day"></div>
+    </aside>
+  </main>
+</div>
+
+<dialog id="event-dialog" aria-labelledby="event-heading">
+  <form id="event-form">
+    <h2 id="event-heading"></h2>
+    <div id="event-notice" class="notice" role="alert" hidden><span></span> <button type="button" id="event-reload">Load the latest</button></div>
+    <label>Title <input id="ev-title" name="title" maxlength="120" required></label>
+    <label>Category <select id="ev-category" name="category"></select></label>
+    <label class="check"><input id="ev-allday" name="allday" type="checkbox"> All day</label>
+    <div class="pair">
+      <label>Starts <input id="ev-start" name="start_date" type="date" required></label>
+      <label class="time">Start time <input id="ev-start-time" name="start_time" type="time"></label>
+      <label>Ends <input id="ev-end" name="end_date" type="date" required></label>
+      <label class="time">End time <input id="ev-end-time" name="end_time" type="time"></label>
+    </div>
+    <label>Location <input id="ev-location" name="location" maxlength="120"></label>
+    <label>Notes <textarea id="ev-notes" name="notes" rows="3" maxlength="2000"></textarea></label>
+    <p id="event-meta" class="muted small"></p>
+    <p class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="event-delete" class="danger">Delete</button>
+      <span class="grow"></span>
+      <button type="button" data-close>Cancel</button>
+      <button class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="view-dialog" aria-labelledby="view-title">
+  <h2 id="view-title"></h2>
+  <div id="view-body"></div>
+  <div class="actions"><span class="grow"></span><button data-close>Close</button></div>
+</dialog>
+
+<dialog id="password-dialog" aria-labelledby="password-heading">
+  <form id="password-form">
+    <h2 id="password-heading">Change password</h2>
+    <p id="password-intro">You are using a temporary password. Choose your own to continue.</p>
+    <input id="pw-user" autocomplete="username" hidden>
+    <label>Current password <input id="pw-current" name="current" type="password" autocomplete="current-password" required></label>
+    <label>New password <input id="pw-next" name="next" type="password" autocomplete="new-password" minlength="8" required></label>
+    <p class="muted small">At least 8 characters.</p>
+    <p class="error" role="alert"></p>
+    <div class="actions"><span class="grow"></span><button type="button" data-close>Cancel</button><button class="primary">Save password</button></div>
+  </form>
+</dialog>
+
+<dialog id="people-dialog" class="wide" aria-labelledby="people-heading">
+  <h2 id="people-heading">People</h2>
+  <form id="people-form">
+    <label>Name <input id="p-name" name="name" maxlength="80" autocomplete="off" required></label>
+    <label>Username <input id="p-username" name="username" maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+    <label>Role <select id="p-role" name="role"><option value="staff">Staff</option><option value="doctor">Doctor</option><option value="admin">Admin</option></select></label>
+    <button class="primary">Add person</button>
+  </form>
+  <p class="error" role="alert"></p>
+  <div id="people-secret" class="notice" role="status" hidden></div>
+  <ul id="people"></ul>
+  <div class="actions"><span class="grow"></span><button data-close>Close</button></div>
+</dialog>
+
+<div id="toasts" role="status" popover="manual"></div>
+</body>
+</html>

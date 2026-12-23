@@ -1,0 +1,449 @@
+const $ = (sel) => document.querySelector(sel);
+const CATEGORIES = { meeting: 'Meetings', duty: 'Duty & clinics', leave: 'Leave', training: 'Training', holiday: 'Holidays', other: 'Other' };
+const ROLE_NAMES = { staff: 'Staff', doctor: 'Doctor', admin: 'Admin' };
+const MAX_CHIPS = 3;
+
+let me = null;
+let events = [];
+let editing = null; // the event open in the form, as it was when opened; {} for a new one
+let viewingId = null;
+let source = null;
+let retryTimer;
+let loadSeq = 0;
+const hiddenCategories = new Set();
+
+/* ---------- helpers ---------- */
+
+// Everything typed by people goes in as text, never as HTML.
+function h(tag, props = {}, ...children) {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children);
+  return el;
+}
+
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch(`/api/${path}`, {
+      method,
+      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
+      body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+    });
+  } catch {
+    throw Object.assign(new Error('Could not reach the server. Check your connection and try again.'), { status: 0 });
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && me) showLogin('Your session has ended. Please sign in again.');
+    throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status, data });
+  }
+  return data;
+}
+
+const iso = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const plusDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const fmtDate = (s, opts = { weekday: 'short', month: 'short', day: 'numeric' }) => parse(s).toLocaleDateString(undefined, opts);
+const fmtTime = (t) => new Date(2000, 0, 1, ...t.split(':').map(Number)).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+let selected = iso(new Date());
+let month = parse(selected);
+month.setDate(1);
+
+function when(e) {
+  const multi = e.start_date !== e.end_date;
+  if (!e.start_time) return multi ? `All day, ${fmtDate(e.start_date)} to ${fmtDate(e.end_date)}` : 'All day';
+  return multi
+    ? `${fmtDate(e.start_date)}, ${fmtTime(e.start_time)} to ${fmtDate(e.end_date)}, ${fmtTime(e.end_time)}`
+    : `${fmtTime(e.start_time)} to ${fmtTime(e.end_time)}`;
+}
+
+const canEdit = (e) => me.role === 'admin' || e.created_by === me.id;
+const onDay = (day) => events.filter((e) => e.start_date <= day && e.end_date >= day && !hiddenCategories.has(e.category));
+
+function toast(message) {
+  const box = $('#toasts');
+  const t = h('div', { className: 'toast' }, message);
+  box.append(t);
+  // Re-opening moves the popover above any dialog that is open.
+  if (box.matches(':popover-open')) box.hidePopover();
+  box.showPopover();
+  setTimeout(() => { t.remove(); if (!box.children.length && box.matches(':popover-open')) box.hidePopover(); }, 6000);
+}
+
+function onSubmit(form, action) {
+  const el = $(form);
+  const error = el.querySelector('.error') || el.parentElement.querySelector('.error');
+  el.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const button = el.querySelector('.primary');
+    error.textContent = '';
+    button.disabled = true;
+    try { await action(Object.fromEntries(new FormData(el))); } catch (err) { error.textContent = err.message; }
+    button.disabled = false;
+  });
+}
+
+/* ---------- calendar ---------- */
+
+function renderCalendar() {
+  const focusKey = document.activeElement?.dataset?.key;
+  const today = iso(new Date());
+  $('#month').textContent = month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+
+  const cells = [];
+  const first = plusDays(month, -month.getDay());
+  const weeks = Math.ceil((month.getDay() + new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()) / 7);
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = plusDays(first, i);
+    const day = iso(d);
+    const list = onDay(day);
+    const shown = list.length > MAX_CHIPS + 1 ? list.slice(0, MAX_CHIPS) : list;
+    const num = h('button', { className: 'num', onclick: () => select(day) }, String(d.getDate()));
+    num.dataset.key = `d${day}`;
+    num.setAttribute('aria-label', `${fmtDate(day, { dateStyle: 'full' })}, ${list.length} event${list.length === 1 ? '' : 's'}`);
+    if (day === selected) num.setAttribute('aria-current', 'date');
+    const cell = h('div', { className: 'cell' }, num, ...shown.map((e) => {
+      const time = e.start_time && e.start_date === day ? `${fmtTime(e.start_time)} ` : '';
+      const chip = h('button', { className: `chip ${e.category}`, title: e.title, onclick: () => openEvent(e) }, time + e.title);
+      chip.dataset.key = `c${day}-${e.id}`;
+      return chip;
+    }));
+    if (list.length > shown.length) cell.append(h('button', { className: 'more', onclick: () => select(day) }, `+${list.length - shown.length}`, h('span', {}, ' more')));
+    cell.classList.toggle('out', d.getMonth() !== month.getMonth());
+    cell.classList.toggle('now', day === today);
+    cell.classList.toggle('sel', day === selected);
+    cell.addEventListener('click', (ev) => { if (ev.target === cell) select(day); });
+    cells.push(cell);
+  }
+  $('#grid').replaceChildren(...cells);
+
+  $('#day-title').textContent = fmtDate(selected, { weekday: 'long', month: 'long', day: 'numeric' });
+  const list = onDay(selected);
+  $('#day').replaceChildren(...(list.length ? list.map((e) => {
+    const item = h('button', { className: `item ${e.category}`, onclick: () => openEvent(e) },
+      h('b', {}, e.title), h('span', {}, when(e)), ...(e.location ? [h('span', {}, e.location)] : []));
+    item.dataset.key = `i${e.id}`;
+    return item;
+  }) : [h('p', { className: 'muted' }, 'Nothing scheduled.')]));
+
+  if (focusKey) document.querySelector(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
+}
+
+function select(day) {
+  selected = day;
+  const d = parse(day);
+  if (d.getMonth() !== month.getMonth() || d.getFullYear() !== month.getFullYear()) goTo(d);
+  else renderCalendar();
+}
+
+function goTo(d) {
+  month = new Date(d.getFullYear(), d.getMonth(), 1);
+  renderCalendar();
+  loadEvents().catch((err) => toast(err.message));
+}
+
+function step(n) {
+  const target = new Date(month.getFullYear(), month.getMonth() + n, 1);
+  const today = new Date();
+  selected = iso(target.getMonth() === today.getMonth() && target.getFullYear() === today.getFullYear() ? today : target);
+  goTo(target);
+}
+
+async function loadEvents() {
+  const seq = ++loadSeq;
+  const list = await api('GET', `events?from=${iso(plusDays(month, -7))}&to=${iso(plusDays(month, 45))}`);
+  if (seq !== loadSeq) return; // a newer request is already on its way
+  events = list;
+  renderCalendar();
+  const v = viewingId && events.find((e) => e.id === viewingId);
+  if (v) renderView(v);
+}
+
+function renderFilters() {
+  $('#filters').replaceChildren(...Object.entries(CATEGORIES).map(([key, label]) => {
+    const b = h('button', { className: key }, label);
+    b.setAttribute('aria-pressed', 'true');
+    b.onclick = () => {
+      if (!hiddenCategories.delete(key)) hiddenCategories.add(key);
+      b.setAttribute('aria-pressed', String(!hiddenCategories.has(key)));
+      renderCalendar();
+    };
+    return b;
+  }));
+}
+
+/* ---------- event dialogs ---------- */
+
+function openEvent(e) {
+  if (canEdit(e)) return openForm(e);
+  viewingId = e.id;
+  renderView(e);
+  $('#view-dialog').showModal();
+}
+
+function renderView(e) {
+  $('#view-title').textContent = e.title;
+  $('#view-body').replaceChildren(
+    h('p', {}, `${e.start_date === e.end_date ? `${fmtDate(e.start_date, { dateStyle: 'full' })}\n` : ''}${when(e)}`),
+    ...(e.location ? [h('p', {}, e.location)] : []),
+    ...(e.notes ? [h('p', {}, e.notes)] : []),
+    h('p', { className: 'muted small' }, `${CATEGORIES[e.category]}. Added by ${e.created_name}, who can change it. Admins can too.`));
+}
+
+function openForm(e) {
+  const f = $('#event-form');
+  editing = e;
+  f.reset();
+  f.querySelector('.error').textContent = '';
+  $('#event-notice').hidden = true;
+  $('#event-heading').textContent = e.id ? 'Edit event' : 'Add event';
+  $('#event-delete').hidden = !e.id;
+  $('#event-meta').textContent = e.id ? `Added by ${e.created_name}. Last changed by ${e.updated_name}, ${new Date(e.updated_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.` : '';
+  const values = { category: 'meeting', start_date: selected, end_date: selected, ...e };
+  for (const name of ['title', 'category', 'start_date', 'end_date', 'location', 'notes']) f.elements[name].value = values[name] ?? '';
+  f.elements.start_time.value = e.start_time || '09:00';
+  f.elements.end_time.value = e.end_time || '10:00';
+  f.elements.allday.checked = !!e.id && !e.start_time;
+  syncAllDay();
+  if (!$('#event-dialog').open) $('#event-dialog').showModal();
+}
+
+function syncAllDay() {
+  const allday = $('#ev-allday').checked;
+  for (const el of document.querySelectorAll('#event-form .time')) {
+    el.hidden = allday;
+    el.querySelector('input').required = !allday;
+  }
+}
+
+function noticeConflict(message, latest) {
+  $('#event-notice span').textContent = message;
+  $('#event-notice').hidden = false;
+  $('#event-reload').hidden = !latest;
+  $('#event-reload').onclick = () => (canEdit(latest) ? openForm(latest) : $('#event-dialog').close());
+}
+
+$('#ev-allday').addEventListener('change', syncAllDay);
+$('#ev-start').addEventListener('change', () => {
+  if ($('#ev-end').value < $('#ev-start').value) $('#ev-end').value = $('#ev-start').value;
+});
+
+onSubmit('#event-form', async (f) => {
+  const body = { ...f, version: editing.version };
+  if (f.allday) body.start_time = body.end_time = null;
+  try {
+    const saved = await (editing.id ? api('PUT', `events/${editing.id}`, body) : api('POST', 'events', body));
+    $('#event-dialog').close();
+    select(saved.start_date);
+    await loadEvents();
+  } catch (err) {
+    if (err.status !== 409) throw err;
+    noticeConflict(`${err.message} Loading the latest replaces what you typed.`, err.data.current);
+  }
+});
+
+$('#event-delete').addEventListener('click', async () => {
+  if (!confirm(`Delete “${editing.title}” for everyone?`)) return;
+  try {
+    await api('DELETE', `events/${editing.id}`, { version: editing.version });
+    $('#event-dialog').close();
+    await loadEvents();
+  } catch (err) {
+    if (err.status === 409) noticeConflict(err.message, err.data.current);
+    else $('#event-form .error').textContent = err.message;
+  }
+});
+$('#event-dialog').addEventListener('close', () => { editing = null; });
+$('#view-dialog').addEventListener('close', () => { viewingId = null; });
+
+/* ---------- live updates ---------- */
+
+function setLive(on) {
+  $('#live').className = on ? '' : 'off';
+  $('#live').textContent = on ? 'Live' : 'Reconnecting…';
+}
+
+function connect() {
+  disconnect();
+  source = new EventSource('/api/stream');
+  // Reload on every (re)connect: anything missed while offline is caught up here.
+  source.onopen = () => { setLive(true); refresh(); };
+  source.onmessage = (m) => onLive(JSON.parse(m.data));
+  source.onerror = () => {
+    setLive(false);
+    refresh(); // signs out if the session is what ended
+    if (source?.readyState === EventSource.CLOSED) {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(connect, 4000);
+    }
+  };
+}
+
+function disconnect() {
+  clearTimeout(retryTimer);
+  source?.close();
+  source = null;
+}
+
+async function refresh() {
+  try {
+    const user = await api('GET', 'me');
+    if (!me) return;
+    if (user.must_change) return enter(user);
+    showMe(user);
+    await Promise.all([loadEvents(), $('#people-dialog').open && user.role === 'admin' && loadPeople()]);
+  } catch { /* the Live indicator already shows the problem, and reconnecting retries */ }
+}
+
+function onLive(m) {
+  if (m.type === 'event' && m.byId !== me.id) {
+    toast(`${m.by} ${m.action} “${m.title}” (${fmtDate(m.date)})`);
+    if (editing?.id === m.id) {
+      if (m.action === 'removed') noticeConflict(`${m.by} just removed this event.`);
+      else api('GET', `events?from=${m.date}&to=${m.date}`).then((list) => {
+        const latest = list.find((e) => e.id === m.id);
+        if (latest && editing?.id === m.id) noticeConflict(`${m.by} just changed this event. Loading the latest replaces what you typed.`, latest);
+      }).catch(() => {});
+    }
+    if (viewingId === m.id && m.action === 'removed') $('#view-dialog').close();
+  }
+  refresh();
+}
+
+// Hidden tabs let go of their connection, since browsers cap how many one site may hold.
+document.addEventListener('visibilitychange', () => {
+  if (!me || me.must_change) return;
+  if (document.hidden) disconnect();
+  else connect();
+});
+
+/* ---------- people (admin) ---------- */
+
+async function loadPeople() {
+  const list = await api('GET', 'users');
+  $('#people').replaceChildren(...list.map((u) => {
+    const change = (body) => act(() => api('PUT', `users/${u.id}`, body));
+    const role = h('select', { ariaLabel: `Role for ${u.name}`, onchange: () => change({ role: role.value }) },
+      ...Object.entries(ROLE_NAMES).map(([value, label]) => h('option', { value }, label)));
+    role.value = u.role;
+    const own = u.id === me.id;
+    return h('li', { className: u.active ? '' : 'off' },
+      h('div', {}, h('b', {}, u.name), ` ${u.username}`),
+      role,
+      ...(own ? [] : [
+        h('button', { onclick: () => act(async () => {
+          if (confirm(`Reset the password for ${u.name}? They will be signed out.`)) showSecret(u, (await api('POST', `users/${u.id}/reset`)).password);
+        }) }, 'Reset password'),
+        h('button', { onclick: () => change({ active: !u.active }) }, u.active ? 'Deactivate' : 'Reactivate'),
+      ]));
+  }));
+}
+
+async function act(fn) {
+  const error = $('#people-dialog .error');
+  error.textContent = '';
+  try { await fn(); } catch (err) { error.textContent = err.message; }
+  if (me?.role === 'admin') await loadPeople().catch(() => {});
+}
+
+function showSecret(user, password) {
+  const box = $('#people-secret');
+  box.hidden = false;
+  box.replaceChildren(
+    h('div', {}, `Temporary password for ${user.name} (${user.username}):`),
+    h('div', { className: 'secret' }, password),
+    h('div', { className: 'small' }, 'Give it to them now; it is not shown again. They choose their own when they sign in.'));
+}
+
+onSubmit('#people-form', async (f) => {
+  const { user, password } = await api('POST', 'users', f);
+  $('#people-form').reset();
+  showSecret(user, password);
+  await loadPeople();
+});
+$('#open-people').addEventListener('click', () => {
+  $('#people-secret').hidden = true;
+  $('#people-dialog').showModal();
+  act(async () => {});
+});
+$('#people-dialog').addEventListener('close', () => $('#people-secret').replaceChildren());
+
+/* ---------- signing in and out ---------- */
+
+function showMe(user) {
+  me = user;
+  $('#me-name').textContent = user.name;
+  $('#me-role').textContent = ROLE_NAMES[user.role];
+  $('#open-people').hidden = user.role !== 'admin';
+  if (user.role !== 'admin' && $('#people-dialog').open) $('#people-dialog').close();
+}
+
+function enter(user) {
+  showMe(user);
+  $('#login').hidden = true;
+  $('#app').hidden = user.must_change;
+  if (user.must_change) { disconnect(); return openPassword(); }
+  renderCalendar();
+  setLive(false);
+  connect();
+}
+
+function showLogin(message = '') {
+  me = null;
+  events = [];
+  loadSeq++;
+  disconnect();
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  $('#login-form').reset();
+  $('#login-form .error').textContent = message;
+  $('#login-user').focus();
+}
+
+function openPassword() {
+  const forced = me.must_change;
+  $('#password-form').reset();
+  $('#password-form .error').textContent = '';
+  $('#pw-user').value = me.username;
+  $('#password-intro').hidden = !forced;
+  $('#password-dialog [data-close]').hidden = forced;
+  if (!$('#password-dialog').open) $('#password-dialog').showModal();
+}
+
+onSubmit('#login-form', async (f) => enter(await api('POST', 'login', f)));
+onSubmit('#password-form', async (f) => {
+  const forced = me.must_change;
+  const user = await api('POST', 'password', f);
+  showMe(user);
+  $('#password-dialog').close();
+  if (forced) enter(user);
+  toast('Your password is changed.');
+});
+// A temporary password must be replaced, so that dialog cannot be dismissed.
+$('#password-dialog').addEventListener('close', () => { if (me?.must_change) openPassword(); });
+$('#open-password').addEventListener('click', openPassword);
+$('#logout').addEventListener('click', async () => {
+  try { await api('POST', 'logout'); } catch (err) { if (err.status !== 401) return toast(err.message); }
+  showLogin();
+});
+
+/* ---------- start ---------- */
+
+for (const b of document.querySelectorAll('[data-close]')) b.addEventListener('click', () => b.closest('dialog').close());
+$('#prev').addEventListener('click', () => step(-1));
+$('#next').addEventListener('click', () => step(1));
+$('#today').addEventListener('click', () => select(iso(new Date())));
+$('#new').addEventListener('click', () => openForm({}));
+$('#ev-category').append(...Object.entries(CATEGORIES).map(([value, label]) => h('option', { value }, label)));
+$('#weekdays').append(...Array.from({ length: 7 }, (_, i) =>
+  h('div', {}, new Date(2023, 0, 1 + i).toLocaleDateString(undefined, { weekday: 'short' }))));
+renderFilters();
+
+async function start() {
+  try { enter(await api('GET', 'me')); } catch (err) {
+    showLogin(err.status === 401 ? '' : err.message);
+  }
+}
+start();
